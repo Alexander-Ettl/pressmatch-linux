@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Alexander Ettl
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 #ifndef PRESSMATCH_HUD_RENDER_H
 #define PRESSMATCH_HUD_RENDER_H
 

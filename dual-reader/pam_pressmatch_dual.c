@@ -1,4 +1,7 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Alexander Ettl
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ *
  * pam_pressmatch_dual — Lid-Aware Simultaneous Multi-Reader PAM Module for fprintd
  *
  * Arms ALL connected fprintd fingerprint readers that have enrolled prints for the user

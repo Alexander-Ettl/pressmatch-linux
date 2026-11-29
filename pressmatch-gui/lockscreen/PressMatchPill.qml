@@ -1,4 +1,7 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Alexander Ettl
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
  * PressMatchPill.qml — OLED G3 Corner Fingerprint HUD for KDE Plasma 6 Lockscreen
  *
  * Visual twin of pressmatch_hud.py:

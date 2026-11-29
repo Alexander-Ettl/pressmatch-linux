@@ -1,3 +1,7 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Alexander Ettl
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 #include "hud_render.h"
 
 #include <ctype.h>

@@ -1,4 +1,7 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Alexander Ettl
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
  * pressmatch-hud — Native C11 Wayland OLED G3 Corner Fingerprint HUD
  *
  * Architecture:

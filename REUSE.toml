@@ -1,0 +1,62 @@
+version = 1
+
+[[annotations]]
+path = "**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Alexander Ettl"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+path = [
+  "release-v4.1/source/libfprint/drivers/elanpress*.c",
+  "release-v4.1/source/libfprint/drivers/elanpress*.h",
+]
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 Filip Spanne", "2026 Alexander Ettl"]
+SPDX-License-Identifier = "LGPL-2.1-or-later"
+
+[[annotations]]
+path = "release-v4.1/source/libfprint/drivers/ft9201/ft9201.c"
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 Grant Garrison", "2026 Alexander Ettl"]
+SPDX-License-Identifier = "LGPL-2.1-or-later"
+
+[[annotations]]
+path = "dual-reader/pam_pressmatch_dual.c"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Alexander Ettl"
+SPDX-License-Identifier = "LGPL-2.1-or-later"
+
+[[annotations]]
+path = "dual-reader/sddm-theme/**"
+precedence = "override"
+SPDX-FileCopyrightText = ["2016 David Edmundson", "2026 Alexander Ettl"]
+SPDX-License-Identifier = "LGPL-2.0-or-later"
+
+[[annotations]]
+path = "dual-reader/sudo-parallel/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Alexander Ettl"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+[[annotations]]
+path = "pressmatch-gui/hud-c/protocols/wlr-layer-shell-unstable-v1.xml"
+precedence = "override"
+SPDX-FileCopyrightText = "2017 Drew DeVault"
+SPDX-License-Identifier = "HPND-sell-variant"
+
+[[annotations]]
+path = "pressmatch-gui/lockscreen/install-lockscreen-hud.sh"
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "2014 Aleix Pol Gonzalez <aleixpol@blue-systems.com>",
+  "2016 David Edmundson <davidedmundson@kde.org>",
+  "2026 Alexander Ettl",
+]
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+path = "paper-benchmark/competitive/adapters/sigfm.py"
+precedence = "override"
+SPDX-FileCopyrightText = ["goodix-fp-linux-dev/sigfm contributors", "2026 Alexander Ettl"]
+SPDX-License-Identifier = "MIT"

@@ -211,6 +211,15 @@ gcc -O2 -Wall -Wextra raw_capture.c $(pkg-config --cflags --libs libusb-1.0) -o 
 
 > [!NOTE]
 > - **Zero personal or biometric data** is committed to this repository (`profiles/`, raw `.bin`/`.raw8`/`.raw16`/`.u8` captures, and personal logs are strictly gitignored).
-> - **FT9201 firmware (`ft9201_fw.h`) is excluded**; generate it locally from the vendor firmware package before compiling the FT9201 driver.
+> - **FT9201 firmware (`ft9201_fw.h`) is proprietary and excluded**; generate it locally from the vendor firmware package before compiling the FT9201 driver, and do not redistribute binaries built with it.
 > - All PAM installers preserve full password fallback (`pam_unix.so`) and create automatic backups with one-command rollback (`dual-reader/rollback-dual-pam.sh`).
-> - `libfprint` driver sources preserve upstream LGPLv2.1+ headers.
+
+PressMatch is licensed under **[GPL-3.0-or-later](LICENSE)** by default, with scoped upstream-compatible licenses documented in [REUSE.toml](REUSE.toml) and [LICENSES/](LICENSES/):
+
+| Scope | License | Notes |
+|---|---|---|
+| Project default (`pressmatch-gui/`, `hud-c/`, `install-lockscreen-hud.sh`, `dual-guide/`, `paper-benchmark/`, `elan_sso_helper.c`, `skills/`) | `GPL-3.0-or-later` | PyQt6 GUI tools combine with `GPL-3.0-only` PyQt6 at runtime |
+| `release-v4.1/source/libfprint/drivers/` & `dual-reader/pam_pressmatch_dual.c` | `LGPL-2.1-or-later` | Preserves upstream `libfprint` / Spanne / OMGrant license and PAM `dlopen()` compatibility |
+| `dual-reader/sddm-theme/` | `LGPL-2.0-or-later` | Matches upstream KDE/Kubuntu SDDM theme |
+| `dual-reader/sudo-parallel/` | `Apache-2.0 OR MIT` | Matches upstream `sudo-rs` |
+| `pressmatch-gui/hud-c/protocols/wlr-layer-shell-unstable-v1.xml` | `HPND-sell-variant` | Third-party protocol XML (`© 2017 Drew DeVault`) |

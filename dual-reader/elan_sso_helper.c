@@ -1,4 +1,7 @@
 /*
+ * SPDX-FileCopyrightText: 2026 Alexander Ettl
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
  * pressmatch-elan-sso — ELAN EMSE1000 (04f3:0c6e) One-Touch Power-On / Sleep SSO helper
  *
  * Commands verified from official ASUS WbfUsbDriver.dll (3.5.12201.11508):

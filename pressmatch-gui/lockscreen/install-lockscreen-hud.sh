@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2014 Aleix Pol Gonzalez <aleixpol@blue-systems.com>
+# SPDX-FileCopyrightText: 2016 David Edmundson <davidedmundson@kde.org>
+# SPDX-FileCopyrightText: 2026 Alexander Ettl
+# SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 
 # Installs the PressMatch Touch ID-style floating pill into the current user's

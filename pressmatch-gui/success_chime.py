@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Alexander Ettl
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Play the bundled fingerprint confirmation through the desktop audio server."""
 
 from pathlib import Path
