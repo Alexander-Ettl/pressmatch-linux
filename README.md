@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <b>High-accuracy pure-C open-source fingerprint matching for small-area capacitive Linux sensors</b> — uniting RootSIFT, 2D Pose-Graph Mosaic Stitching, Elastic ZNCC Verification, One-Touch Power-On SSO, Simultaneous Dual-Reader PAM, and a native Touch ID HUD.
+  <b>High-accuracy pure-C open-source fingerprint matching for small-area capacitive Linux sensors</b> — uniting RootSIFT, 2D Pose-Graph Mosaic Stitching, Elastic ZNCC Verification, One-Touch Power-On SSO, Simultaneous Dual-Reader PAM, parallel <code>sudo-rs</code>, and a native C11 Wayland OLED G3 corner HUD.
 </p>
 
 ---
@@ -44,11 +44,11 @@ Then tell your AI coding agent:
 
 ## Open-Source Landscape Comparison
 
-How PressMatch v4.1 sits relative to existing open-source fingerprint matchers (direct head-to-head benchmarking against JIPNet and SIGFM on frozen identity-disjoint manifests is next on the roadmap):
+How PressMatch v4.1 sits relative to existing open-source fingerprint matchers (head-to-head benchmarking against JIPNet and SIGFM on frozen identity-disjoint manifests is in progress):
 
 | Open-Source Engine | Primary Target | Language & Runtime | Matching Architecture | Small-Sensor `96×96` Status | Reported Impostor Check | Cold CPU (12-Strip) | Full Linux Desktop Stack |
 |---|---|---|---|---:|---:|---:|---|
-| **PressMatch v4.1** *(this repo)* | **Small capacitive (`64×80`, `150×52`, `96×96`)** | **Pure C + AVX2 SIMD (zero OpenCV/ML)** | **RootSIFT + 2D Pose-Graph Mosaic + Elastic ZNCC + Quad-Tier Gate** | **95.9% Live** *(74.4% all-11-DB, project-reported)* | **`0 / 405,600`** per geom *(correlated crops)* | **`20.6–34.9 ms`** | **Drivers + Power-On SSO + Dual PAM + Touch ID HUD** |
+| **PressMatch v4.1** *(this repo)* | **Small capacitive (`64×80`, `150×52`, `96×96`)** | **Pure C + AVX2 SIMD (zero OpenCV/ML)** | **RootSIFT + 2D Pose-Graph Mosaic + Elastic ZNCC + Quad-Tier Gate** | **95.9% Live** *(74.4% all-11-DB, project-reported)* | **`0 / 405,600`** per geom *(correlated crops)* | **`20.6–34.9 ms`** | **Drivers + Power-On SSO + Dual PAM + Parallel `sudo-rs` + OLED G3 HUD** |
 | **Upstream `elanpress` v0** | Small ELAN press sensors | Pure C (`libfprint`) | Independent-frame Lowe SIFT (`edge=10`) | 94.3% Live *(69.5% all-11-DB, same harness)* | `0 / 101,400` per geom | `100.9–186.9 ms` | Single-reader `libfprint` driver |
 | **JIPNet** *(IEEE TIFS 2025)* | Partial fingerprint pairs (`96×96`–`160×160`) | Python + **PyTorch** (CNN/Transformer) | Pairwise neural verification & relative pose alignment | Published pairwise ref. *(head-to-head planned)* | Paper reports `0.1%` FMR | Neural pairwise *(K× per enroll)* | Research inference repo (no `libfprint`/PAM) |
 | **Community SIGFM** (`libfprint !530`) | Small capacitive (`96×96`–`108×88`) | C++ + **OpenCV** | Independent-frame SIFT/AKAZE + Lowe ratio + pairwise geometry | Community baseline *(head-to-head planned)* | Community bench | Host OpenCV SIFT | `libfprint` matcher module only |
@@ -60,13 +60,14 @@ How PressMatch v4.1 sits relative to existing open-source fingerprint matchers (
 ## Native Touch ID Experience on Linux
 
 <p align="center">
-  <img src="docs/assets/ui-showcase.png" alt="PressMatch Setup Wizard and Floating Touch ID HUD Showcase" width="100%" />
+  <img src="docs/assets/ui-showcase.png" alt="PressMatch Dark-Mode Setup Wizard and Native C11 Wayland OLED G3 Corner HUD" width="100%" />
 </p>
 
 - **ELAN `04f3:0c6e` One-Touch Power-On & Sleep Wake SSO (`EMSE1000`):** Implements ELAN's hardware pre-captured power-button SRAM protocol (`0x9a 0x10` check, `0x9a 0x18` pull 15,600 B frame, `0x9a 0x14` clear, `SoftwareSSO_On/Off` across `s2idle` sleep) wired into `elanpress.c`, `pressmatch-elan-sso`, and SDDM `sddm-autologin` (strictly gated by `pam_pressmatch_dual.so`, falling back cleanly to the normal login screen on mismatch).
 - **FocalTech FT9201 `2808:93a9` Native Full-Frame Driver:** 100% open-source `96×96` full-frame capture and matching — replacing legacy `64×80` Windows-DLL / PE-loader wrappers with **+10.8% all-DB TAR** (`+7.2%` live-scan TAR) and native multi-finger `identify`.
-- **Simultaneous Lid-Aware Dual-Reader PAM (`dual-reader/pam_pressmatch_dual.c`):** Arms both built-in ELAN and external FT9201 in parallel on a private per-thread `GMainContext` (eliminating Qt6 / Plasma 6 `kscreenlocker_greet` GLib deadlocks), with automatic lid-closed suppression, `DeviceAdded` hotplug recovery, timerless lockscreen & Polkit support, and intact password fallback everywhere.
-- **Touch ID Visual Feedback HUD & Setup Wizard (`pressmatch-gui/`):** Click-through Wayland `wlr-layer-shell` floating porcelain pill (`pressmatch_hud.py`) for Polkit & `sudo`, paired with a matching native KDE Plasma 6 QML lockscreen pill (`lockscreen/PressMatchPill.qml`) and localized DE/EN PyQt6 Setup Wizard (`app.py`, `widgets.py`).
+- **Simultaneous Lid-Aware Dual-Reader PAM (`dual-reader/pam_pressmatch_dual.c`):** Arms built-in ELAN and external FT9201 in parallel on a private per-thread `GMainContext` (eliminating Qt6 / Plasma 6 `kscreenlocker_greet` GLib deadlocks), with automatic lid-closed suppression, instant lid-open auto-rearm via `org.freedesktop.login1` (`LidClosed` / `PrepareForSleep`), `DeviceAdded` hotplug recovery, post-suspend `fprintd` recovery, live press-quality coaching hints (`too_light`, `too_hard`, `off_center`, `moving`, `dry`, `wrong_area`), and intact password fallback everywhere.
+- **Opt-In Parallel Fingerprint + Password `sudo-rs` (`dual-reader/sudo-parallel/`):** Shows the normal terminal password prompt while PressMatch listens simultaneously on both readers — whichever method completes first authenticates and cleanly cancels the other.
+- **Native C11 Wayland OLED G3 Corner HUD & Setup Wizard (`pressmatch-gui/`):** Pure C11 + Cairo `wlr-layer-shell` overlay (`hud-c/`, `~2 MB` RSS, `0%` idle CPU, click-through input region, display-off resilient, with automatic PyQt6 fallback `pressmatch_hud.py`) rendering a pure-black `#000000` CAD G3 corner fillet with specular keyline, OLED bloom, animated Touch ID whorl, curved status text, and live press-coaching animations for Polkit & `sudo` — paired with a matching native KDE Plasma 6 QML lockscreen twin (`lockscreen/PressMatchPill.qml`), dark-mode DE/EN PyQt6 Setup Wizard (`app.py`, `widgets.py`), and desktop match chime (`success_chime.py`).
 
 ---
 
@@ -89,16 +90,16 @@ flowchart LR
 
     subgraph AUTH["Simultaneous Dual-Reader Auth"]
         FPRINTD["fprintd System D-Bus"]
-        PAM["pam_pressmatch_dual.so<br/>(Lid-Aware Parallel Race + Hotplug)"]
+        PAM["pam_pressmatch_dual.so<br/>(Lid-Open Auto-Arm · Hotplug · Hints)"]
         SSO["pressmatch-elan-sso<br/>(Boot & s2idle Wake Hook)"]
         FPRINTD --> PAM
         SSO --> PAM
     end
 
     subgraph UX["Native Linux Desktop UX"]
-        LOCK["SDDM · KDE Plasma 6 Lockscreen<br/>(Native QML Pill)"]
-        POLKIT["Polkit · sudo<br/>(Wayland Layer-Shell HUD Pill)"]
-        GUI["PressMatch Setup Wizard<br/>(Spatial Coverage + Dual Try Mode)"]
+        LOCK["SDDM · KDE Plasma 6 Lockscreen<br/>(Native QML OLED G3 Corner HUD)"]
+        POLKIT["Polkit · Parallel sudo-rs<br/>(C11 Wayland OLED G3 Corner HUD)"]
+        GUI["PressMatch Setup Wizard<br/>(Dark Spatial Enrollment · Try Mode · Chime)"]
     end
 
     ELAN --> SIFT
@@ -168,12 +169,12 @@ Replaying identical lossless raw capacitive frames captured directly from physic
 | Path | Description |
 |---|---|
 | [`release-v4.1/`](release-v4.1/) | PressMatch v4.1 `libfprint` drivers (`elanpress*`, `ft9201/ft9201.c`), udev rule, ASan test harness, and install/rollback scripts |
-| [`dual-reader/`](dual-reader/) | `pam_pressmatch_dual.c`, `elan_sso_helper.c`, and PAM/SDDM/sleep install & rollback scripts |
-| [`pressmatch-gui/`](pressmatch-gui/) | Native DE/EN PyQt6 setup app, Wayland floating HUD (`pressmatch_hud.py`), and Plasma 6 lockscreen pill (`lockscreen/PressMatchPill.qml`) |
+| [`dual-reader/`](dual-reader/) | `pam_pressmatch_dual.c`, `elan_sso_helper.c`, PAM/SDDM/sleep install & rollback scripts, and opt-in parallel fingerprint + password [`sudo-parallel/`](dual-reader/sudo-parallel/) |
+| [`pressmatch-gui/`](pressmatch-gui/) | Native C11 Wayland OLED G3 corner HUD ([`hud-c/`](pressmatch-gui/hud-c/)), Plasma 6 QML lockscreen twin (`lockscreen/PressMatchPill.qml`), dark-mode DE/EN PyQt6 Setup Wizard (`app.py`), PyQt6 HUD fallback (`pressmatch_hud.py`), and match chime (`success_chime.py`) |
 | [`paper-benchmark/`](paper-benchmark/) | Multi-algorithm C/Python benchmark harness, 300 DPI chart renderer, aggregate public results, and all 5 publication figures |
 | [`dual-guide/`](dual-guide/) | Local-only HTML guided dual-sensor capture & replay studio (strict loopback same-origin CSRF guard) |
 | [`skills/pressmatch-setup/`](skills/pressmatch-setup/) | Portable AI Agent Skill (`SKILL.md`, `detect_hardware.sh`, `build_pressmatch.sh`, sensor porting & distro PAM guides) |
-| [`docs/assets/`](docs/assets/) | Swiss-editorial hardware banner & authentic offscreen UI/HUD showcase visuals |
+| [`docs/assets/`](docs/assets/) | Swiss-editorial hardware banner and authentic Setup Wizard + native C11 OLED G3 corner HUD showcase |
 
 ---
 
@@ -191,13 +192,17 @@ gcc -O2 -Wall -Wextra elan_sso_helper.c \
 sudo bash install-dual-pam.sh
 ```
 
+For simultaneous terminal password + fingerprint prompts in `sudo-rs`, see [`dual-reader/sudo-parallel/README.md`](dual-reader/sudo-parallel/README.md).
+
 ### 2. PressMatch v4.1 `libfprint` Drivers (`release-v4.1/`)
 Copy `release-v4.1/source/libfprint/drivers/elanpress*` and `ft9201/ft9201.c` (plus your locally generated `ft9201_fw.h`) into a `libfprint` source tree, build with Meson/Ninja (`meson setup build && ninja -C build`), and install via `sudo bash release-v4.1/install-v4.1.sh`.
 
-### 3. Setup GUI, Floating Desktop HUD & Plasma 6 Lockscreen Pill (`pressmatch-gui/`)
+### 3. Setup Wizard, Native C11 OLED G3 HUD & Plasma 6 Lockscreen Overlay (`pressmatch-gui/`)
 ```bash
 bash pressmatch-gui/install-gui.sh
 ```
+
+The installer builds `pressmatch-gui/hud-c/pressmatch-hud` automatically when `wayland-scanner`, Cairo, and Pango headers are installed (falling back cleanly to `pressmatch_hud.py` otherwise), enables the user-level `pressmatch-hud.service`, and installs the user-local Plasma 6 lockscreen QML twin (`lockscreen/install-lockscreen-hud.sh`, zero root required). Successful matches also play a short chime through the desktop audio session (`paplay` or `pw-play`), including in the setup wizard's live Try Mode.
 
 ### 4. Benchmark Tools (`paper-benchmark/`)
 ```bash

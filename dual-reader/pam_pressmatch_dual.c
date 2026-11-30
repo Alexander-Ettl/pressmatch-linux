@@ -208,7 +208,53 @@ typedef struct {
   const char *cancel_file;
   gboolean    armed_any;       /* out: at least one reader was armed */
   gboolean    skipped_for_lid; /* out: enrolled built-in reader skipped while lid closed */
+  gboolean    had_enrolled;    /* out: enrolled reader existed even if Claim failed transiently */
 } GreeterOpts;
+
+static gboolean
+user_has_fprint_dir (const char *username)
+{
+  if (!username || !*username || strchr (username, '/'))
+    return FALSE;
+  g_autofree char *path = g_strdup_printf ("/var/lib/fprint/%s", username);
+  DIR *d = opendir (path);
+  if (!d)
+    return FALSE;
+  gboolean found = FALSE;
+  struct dirent *ent;
+  while ((ent = readdir (d)) != NULL)
+    {
+      if (ent->d_name[0] != '.')
+        {
+          found = TRUE;
+          break;
+        }
+    }
+  closedir (d);
+  return found;
+}
+
+static gboolean
+wait_retry_delay_ms (int delay_ms, const char *cancel_file, gint64 deadline_us)
+{
+  gint64 end_us = g_get_monotonic_time () + (gint64) delay_ms * 1000;
+  if (deadline_us > 0 && deadline_us < end_us)
+    end_us = deadline_us;
+  while (g_get_monotonic_time () < end_us)
+    {
+      struct stat st;
+      if (cancel_file && lstat (cancel_file, &st) == 0)
+        {
+          pm_log ("cancel requested during retry wait via %s", cancel_file);
+          return TRUE;
+        }
+      gint64 rem = end_us - g_get_monotonic_time ();
+      if (rem <= 0)
+        break;
+      g_usleep ((gulong) (rem < 100000 ? rem : 100000));
+    }
+  return FALSE;
+}
 
 /* status for the login-screen theme; ignored by other front ends */
 static void G_GNUC_PRINTF (2, 3)
@@ -954,6 +1000,10 @@ run_dual_verify_once (const char *username, const char *service, int max_tries, 
   while (g_variant_iter_loop (iter, "&o", &obj_path))
     try_claim_device (&ctx, obj_path, &had_enrolled);
 
+  if (n_devs == 0 && allow_wait_for_lid && user_has_fprint_dir (username))
+    had_enrolled = TRUE;
+  if (gopt && had_enrolled)
+    gopt->had_enrolled = TRUE;
   if (gopt && ctx.skipped_for_lid)
     gopt->skipped_for_lid = TRUE;
 
@@ -1244,7 +1294,7 @@ run_dual_verify (const char *username, const char *service, int max_tries, int t
       gboolean armed_this_pass = FALSE;
       int rc = run_dual_verify_once (username, service, max_tries, rem_timeout, respect_lid,
                                      builtin_only, quiet, need_prompt,
-                                     persistent_rearm && rearm > 0, allow_wait_for_lid,
+                                     allow_wait_for_lid && rearm > 0, allow_wait_for_lid,
                                      gopt, &armed_this_pass,
 #ifndef DUAL_CLI_TEST
                                      pamh,
@@ -1259,13 +1309,15 @@ run_dual_verify (const char *username, const char *service, int max_tries, int t
           need_prompt = TRUE;
           continue;
         }
-      /* In dedicated parallel lockscreen mode (persistent_rearm && timeout_sec <= 0),
-       * if devices disconnected during suspend/resume or USB reset (rc == 3), wait briefly
-       * and re-arm seamlessly. For sequential services (e.g. polkit-1 with timeout=-1),
-       * do NOT loop forever if no reader is usable — fall through to password immediately! */
-      if (rc == 3 && persistent_rearm && timeout_sec <= 0)
+      /* Retry transient device/USB reset failures (rc == 3) in lockscreen and SDDM greeter
+       * modes (cancellable via cancel_file in greeter mode). Sequential services fall through
+       * to password immediately. */
+      if (rc == 3 && allow_wait_for_lid)
         {
-          g_usleep (2000000); /* 2 s for USB re-enumeration after sleep/resume */
+          if (wait_retry_delay_ms (gopt && gopt->enabled ? 1500 : 2000,
+                                   gopt ? gopt->cancel_file : NULL,
+                                   deadline_us))
+            return gopt && gopt->enabled ? 4 : 2;
           continue;
         }
       return (rc == 3) ? 2 : rc;
@@ -1406,7 +1458,7 @@ pam_sm_authenticate (pam_handle_t *pamh, int flags, int argc, const char **argv)
       unlink (gopt.cancel_file);
       /* never PAM_ERROR_MSG here: SDDM turns it into an immediate loginFailed */
       DualCtx tok = { .greeter = TRUE, .pamh = pamh };
-      if (!gopt.armed_any && !gopt.skipped_for_lid)
+      if (rc != 4 && !gopt.armed_any && !gopt.skipped_for_lid && !gopt.had_enrolled)
         {
           /* no reader or no enrolled finger: behave as if this module were absent */
           greeter_token (&tok, "unavailable");
