@@ -180,12 +180,13 @@ struct _DualCtx {
   uid_t            target_uid;
   gboolean         has_uid;
   gboolean         lid_closed;
+  gboolean         skipped_for_lid;
   gboolean         builtin_only;
   gboolean         quiet;
   GPtrArray       *devs;       /* ActiveDev* */
   int              max_tries;
   int              tries_used;
-  int              result;     /* 0=match, 1=auth_err, 2=unavail/timeout, 3=rearm, 4=cancel */
+  int              result;     /* 0=match, 1=auth_err, 2=unavail/timeout, 3=rearm, 4=cancel, 5=lid_rearm */
   char            *winner_name;
   char            *winner_path;
   gint64           t_start_us;
@@ -205,7 +206,8 @@ struct _DualCtx {
 typedef struct {
   gboolean    enabled;
   const char *cancel_file;
-  gboolean    armed_any;   /* out: at least one reader was armed */
+  gboolean    armed_any;       /* out: at least one reader was armed */
+  gboolean    skipped_for_lid; /* out: enrolled built-in reader skipped while lid closed */
 } GreeterOpts;
 
 /* status for the login-screen theme; ignored by other front ends */
@@ -653,13 +655,6 @@ try_claim_device (DualCtx *ctx, const char *obj_path, gboolean *had_enrolled_io)
                         ? g_variant_get_string (name_v, NULL)
                         : obj_path;
 
-  if (ctx->lid_closed && is_internal_builtin_reader (dname))
-    {
-      pm_log ("skipping built-in '%s' (%s) because lid is closed", dname, obj_path);
-      g_object_unref (dev);
-      return NULL;
-    }
-
   if (ctx->builtin_only && !is_internal_builtin_reader (dname))
     {
       pm_log ("skipping external '%s' (%s) in builtin-only mode", dname, obj_path);
@@ -686,6 +681,16 @@ try_claim_device (DualCtx *ctx, const char *obj_path, gboolean *had_enrolled_io)
       g_object_unref (dev);
       return NULL;
     }
+
+  if (ctx->lid_closed && is_internal_builtin_reader (dname))
+    {
+      ctx->skipped_for_lid = TRUE;
+      pm_log ("skipping built-in '%s' (%s, %zu enrolled) because lid is closed",
+              dname, obj_path, n_fingers);
+      g_object_unref (dev);
+      return NULL;
+    }
+
   if (had_enrolled_io)
     *had_enrolled_io = TRUE;
 
@@ -737,6 +742,14 @@ on_manager_signal (GDBusProxy  *proxy,
       ActiveDev *ad = try_claim_device (ctx, obj_path, NULL);
       if (ad)
         {
+          if (!ctx->armed_any)
+            {
+              pm_log ("hotplug '%s' (%s) while waiting; re-arming cleanly", ad->name, ad->path);
+              ctx->result = 5;
+              if (g_main_loop_is_running (ctx->loop))
+                g_main_loop_quit (ctx->loop);
+              return;
+            }
           g_autoptr(GError) serr = NULL;
           g_autoptr(GVariant) s_res = g_dbus_proxy_call_sync (
             ad->proxy, "VerifyStart", g_variant_new ("(s)", "any"),
@@ -755,6 +768,66 @@ on_manager_signal (GDBusProxy  *proxy,
             }
         }
     }
+}
+
+static void
+trigger_lid_rearm (DualCtx *ctx, const char *reason)
+{
+  if (!ctx || ctx->result == 0 || ctx->result == 5)
+    return;
+  if (is_laptop_lid_closed ())
+    return;
+  pm_log ("lid opened (%s); re-arming readers", reason);
+  ctx->result = 5;
+  if (g_main_loop_is_running (ctx->loop))
+    g_main_loop_quit (ctx->loop);
+}
+
+static void
+on_login1_props_changed (GDBusProxy *proxy,
+                         GVariant   *changed_properties,
+                         GStrv       invalidated_properties,
+                         gpointer    user_data)
+{
+  (void) proxy;
+  (void) invalidated_properties;
+  DualCtx *ctx = (DualCtx *) user_data;
+  if (!changed_properties)
+    return;
+  gboolean closed = TRUE;
+  if (g_variant_lookup (changed_properties, "LidClosed", "b", &closed) && !closed)
+    trigger_lid_rearm (ctx, "logind");
+}
+
+static void
+on_login1_signal (GDBusProxy  *proxy,
+                  const gchar *sender_name,
+                  const gchar *signal_name,
+                  GVariant    *parameters,
+                  gpointer     user_data)
+{
+  (void) proxy;
+  (void) sender_name;
+  DualCtx *ctx = (DualCtx *) user_data;
+  if (g_strcmp0 (signal_name, "PrepareForSleep") == 0 && parameters)
+    {
+      gboolean starting = TRUE;
+      g_variant_get (parameters, "(b)", &starting);
+      if (!starting)
+        trigger_lid_rearm (ctx, "resume");
+    }
+}
+
+static gboolean
+on_lid_poll (gpointer user_data)
+{
+  DualCtx *ctx = (DualCtx *) user_data;
+  if (!is_laptop_lid_closed ())
+    {
+      trigger_lid_rearm (ctx, "acpi");
+      return G_SOURCE_REMOVE;
+    }
+  return G_SOURCE_CONTINUE;
 }
 
 static void
@@ -797,7 +870,7 @@ static int
 run_dual_verify_once (const char *username, const char *service, int max_tries, int timeout_sec,
                       gboolean respect_lid, gboolean builtin_only, gboolean quiet,
                       gboolean send_initial_prompt, gboolean allow_rearm_on_empty,
-                      GreeterOpts *gopt,
+                      gboolean allow_wait_for_lid, GreeterOpts *gopt, gboolean *armed_out,
 #ifndef DUAL_CLI_TEST
                       pam_handle_t *pamh,
 #endif
@@ -829,7 +902,7 @@ run_dual_verify_once (const char *username, const char *service, int max_tries, 
       pm_log ("manager proxy failed: %s", err ? err->message : "unknown");
       g_main_context_pop_thread_default (mctx);
       g_main_context_unref (mctx);
-      return 2;
+      return allow_rearm_on_empty ? 3 : 2;
     }
 
   g_autoptr(GVariant) res = g_dbus_proxy_call_sync (
@@ -839,7 +912,7 @@ run_dual_verify_once (const char *username, const char *service, int max_tries, 
       pm_log ("GetDevices failed: %s", err ? err->message : "unknown");
       g_main_context_pop_thread_default (mctx);
       g_main_context_unref (mctx);
-      return 2;
+      return allow_rearm_on_empty ? 3 : 2;
     }
 
   gboolean lid_closed = respect_lid && is_laptop_lid_closed ();
@@ -881,10 +954,14 @@ run_dual_verify_once (const char *username, const char *service, int max_tries, 
   while (g_variant_iter_loop (iter, "&o", &obj_path))
     try_claim_device (&ctx, obj_path, &had_enrolled);
 
-  if (ctx.devs->len == 0)
+  if (gopt && ctx.skipped_for_lid)
+    gopt->skipped_for_lid = TRUE;
+
+  gboolean wait_for_lid = (ctx.devs->len == 0 && ctx.skipped_for_lid && allow_wait_for_lid);
+  if (ctx.devs->len == 0 && !wait_for_lid)
     {
-      pm_log ("0 devices claimed (had_enrolled=%d, allow_rearm=%d)",
-              had_enrolled ? 1 : 0, allow_rearm_on_empty ? 1 : 0);
+      pm_log ("0 devices claimed (had_enrolled=%d, allow_rearm=%d, skipped_lid=%d)",
+              had_enrolled ? 1 : 0, allow_rearm_on_empty ? 1 : 0, ctx.skipped_for_lid ? 1 : 0);
       g_ptr_array_free (ctx.devs, TRUE);
       g_main_loop_unref (ctx.loop);
       g_main_context_pop_thread_default (mctx);
@@ -916,65 +993,105 @@ run_dual_verify_once (const char *username, const char *service, int max_tries, 
     }
 
   gulong mgr_sig_id = g_signal_connect (mgr, "g-signal", G_CALLBACK (on_manager_signal), &ctx);
-  gulong mgr_owner_id = g_signal_connect (mgr, "notify::g-name-owner",
-                                          G_CALLBACK (on_manager_name_owner), &ctx);
-
+  gulong mgr_owner_id = 0;
   if (armed > 0)
+    mgr_owner_id = g_signal_connect (mgr, "notify::g-name-owner",
+                                     G_CALLBACK (on_manager_name_owner), &ctx);
+
+  if (armed > 0 || wait_for_lid)
     {
-      emit_hud_armed (&ctx);
-      ctx.armed_any = TRUE;
-      if (gopt)
-        gopt->armed_any = TRUE;
-      if (ctx.greeter)
+      if (armed > 0)
         {
-          GString *labels = g_string_new (NULL);
-          for (guint i = 0; i < ctx.devs->len; i++)
+          emit_hud_armed (&ctx);
+          ctx.armed_any = TRUE;
+          if (armed_out)
+            *armed_out = TRUE;
+          if (gopt)
+            gopt->armed_any = TRUE;
+          if (ctx.greeter)
             {
-              ActiveDev *ad = g_ptr_array_index (ctx.devs, i);
-              if (!ad->verifying)
-                continue;
-              if (labels->len)
-                g_string_append_c (labels, ',');
-              g_string_append (labels, short_reader_label (ad->name));
-            }
-          greeter_token (&ctx, "armed:%s", labels->str);
-          g_string_free (labels, TRUE);
-        }
-      else if (send_initial_prompt && !quiet)
-        {
-          g_autofree char *prompt = NULL;
-          if (armed > 1)
-            prompt = g_strdup ("Place your finger on either reader (ELAN or FT9201)");
-          else
-            {
-              ActiveDev *only = g_ptr_array_index (ctx.devs, 0);
+              GString *labels = g_string_new (NULL);
               for (guint i = 0; i < ctx.devs->len; i++)
                 {
-                  ActiveDev *cand = g_ptr_array_index (ctx.devs, i);
-                  if (cand->verifying)
-                    {
-                      only = cand;
-                      break;
-                    }
+                  ActiveDev *ad = g_ptr_array_index (ctx.devs, i);
+                  if (!ad->verifying)
+                    continue;
+                  if (labels->len)
+                    g_string_append_c (labels, ',');
+                  g_string_append (labels, short_reader_label (ad->name));
                 }
-              prompt = lid_closed
-                         ? g_strdup_printf ("Place your finger on %s (lid closed)", only->name)
-                         : g_strdup_printf ("Place your finger on %s", only->name);
+              greeter_token (&ctx, "armed:%s", labels->str);
+              g_string_free (labels, TRUE);
             }
-#ifdef DUAL_CLI_TEST
-          printf ("Armed %u reader(s) simultaneously (lid=%s, timeout=%ds): %s\n",
-                  armed, lid_closed ? "CLOSED" : "open", timeout_sec, prompt);
-          for (guint i = 0; i < ctx.devs->len; i++)
+          else if (send_initial_prompt && !quiet)
             {
-              ActiveDev *ad = g_ptr_array_index (ctx.devs, i);
-              if (ad->verifying)
-                printf ("  • %s (%s)\n", ad->name, ad->path);
-            }
-          fflush (stdout);
+              g_autofree char *prompt = NULL;
+              if (armed > 1)
+                prompt = g_strdup ("Place your finger on either reader (ELAN or FT9201)");
+              else
+                {
+                  ActiveDev *only = g_ptr_array_index (ctx.devs, 0);
+                  for (guint i = 0; i < ctx.devs->len; i++)
+                    {
+                      ActiveDev *cand = g_ptr_array_index (ctx.devs, i);
+                      if (cand->verifying)
+                        {
+                          only = cand;
+                          break;
+                        }
+                    }
+                  prompt = lid_closed
+                             ? g_strdup_printf ("Place your finger on %s (lid closed)", only->name)
+                             : g_strdup_printf ("Place your finger on %s", only->name);
+                }
+#ifdef DUAL_CLI_TEST
+              printf ("Armed %u reader(s) simultaneously (lid=%s, timeout=%ds): %s\n",
+                      armed, lid_closed ? "CLOSED" : "open", timeout_sec, prompt);
+              for (guint i = 0; i < ctx.devs->len; i++)
+                {
+                  ActiveDev *ad = g_ptr_array_index (ctx.devs, i);
+                  if (ad->verifying)
+                    printf ("  • %s (%s)\n", ad->name, ad->path);
+                }
+              fflush (stdout);
 #else
-          send_pam_msg (pamh, PAM_TEXT_INFO, prompt);
+              send_pam_msg (pamh, PAM_TEXT_INFO, prompt);
 #endif
+            }
         }
+      else
+        {
+          pm_log ("lid closed with enrolled built-in reader; waiting for lid open or hotplug");
+        }
+
+      /* Watch lid open whenever a built-in reader was skipped due to lid_closed */
+      g_autoptr(GDBusProxy) login1 = NULL;
+      gulong login1_prop_id = 0;
+      gulong login1_sig_id = 0;
+      GSource *lid_poll_src = NULL;
+      if (ctx.skipped_for_lid)
+        {
+          login1 = g_dbus_proxy_new_sync (
+            bus, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL,
+            "org.freedesktop.login1", "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager", NULL, NULL);
+          if (login1)
+            {
+              login1_prop_id = g_signal_connect (login1, "g-properties-changed",
+                                                 G_CALLBACK (on_login1_props_changed), &ctx);
+              login1_sig_id = g_signal_connect (login1, "g-signal",
+                                                G_CALLBACK (on_login1_signal), &ctx);
+            }
+          lid_poll_src = g_timeout_source_new_seconds (2);
+          g_source_set_callback (lid_poll_src, on_lid_poll, &ctx, NULL);
+          g_source_attach (lid_poll_src, mctx);
+          if (!is_laptop_lid_closed ())
+            {
+              pm_log ("lid opened before wait started; re-arming readers");
+              ctx.result = 5;
+            }
+        }
+
       /* Only arm timeout when timeout_sec > 0. Attach ALL sources to our private mctx! */
       GSource *sig_term = NULL;
       GSource *sig_int = NULL;
@@ -1005,7 +1122,8 @@ run_dual_verify_once (const char *username, const char *service, int max_tries, 
           g_source_set_callback (cancel_src, on_cancel_poll, &ctx, NULL);
           g_source_attach (cancel_src, mctx);
         }
-      g_main_loop_run (ctx.loop);
+      if (ctx.result != 5)
+        g_main_loop_run (ctx.loop);
       if (cancel_src)
         {
           g_source_destroy (cancel_src);
@@ -1024,13 +1142,22 @@ run_dual_verify_once (const char *username, const char *service, int max_tries, 
           g_source_destroy (sig_int);
           g_source_unref (sig_int);
         }
+      if (lid_poll_src)
+        {
+          g_source_destroy (lid_poll_src);
+          g_source_unref (lid_poll_src);
+        }
+      if (login1 && login1_prop_id)
+        g_signal_handler_disconnect (login1, login1_prop_id);
+      if (login1 && login1_sig_id)
+        g_signal_handler_disconnect (login1, login1_sig_id);
     }
   else
     {
       ctx.result = 3;
     }
 
-  if (ctx.result != 0)
+  if (ctx.result != 0 && ctx.result != 5 && ctx.armed_any)
     {
       GString *payload = g_string_new ("{\"state\":\"ended\",\"rc\":");
       g_string_append_printf (payload, "%d,\"service\":", ctx.result);
@@ -1099,19 +1226,39 @@ run_dual_verify (const char *username, const char *service, int max_tries, int t
 #endif
                  char **winner_out, double *ms_out)
 {
-  gboolean first = TRUE;
+  const gboolean allow_wait_for_lid = (persistent_rearm && timeout_sec <= 0) || (gopt && gopt->enabled);
+  const gint64 deadline_us = (timeout_sec > 0)
+                               ? (g_get_monotonic_time () + (gint64) timeout_sec * G_USEC_PER_SEC)
+                               : 0;
+  gboolean need_prompt = TRUE;
   for (int rearm = 0; ; rearm++)
     {
-      int rc = run_dual_verify_once (username, service, max_tries, timeout_sec, respect_lid,
-                                     builtin_only, quiet, first,
-                                     persistent_rearm && rearm > 0, gopt,
+      int rem_timeout = timeout_sec;
+      if (timeout_sec > 0)
+        {
+          gint64 rem_us = deadline_us - g_get_monotonic_time ();
+          if (rem_us <= 0)
+            return 2;
+          rem_timeout = (int) ((rem_us + G_USEC_PER_SEC - 1) / G_USEC_PER_SEC);
+        }
+      gboolean armed_this_pass = FALSE;
+      int rc = run_dual_verify_once (username, service, max_tries, rem_timeout, respect_lid,
+                                     builtin_only, quiet, need_prompt,
+                                     persistent_rearm && rearm > 0, allow_wait_for_lid,
+                                     gopt, &armed_this_pass,
 #ifndef DUAL_CLI_TEST
                                      pamh,
 #endif
                                      winner_out, ms_out);
-      first = FALSE;
+      if (armed_this_pass)
+        need_prompt = FALSE;
       if (rc == 4)
         return gopt && gopt->enabled ? 4 : 2; /* cleanly cancelled (SIGTERM/SIGINT or greeter) */
+      if (rc == 5)
+        {
+          need_prompt = TRUE;
+          continue;
+        }
       /* In dedicated parallel lockscreen mode (persistent_rearm && timeout_sec <= 0),
        * if devices disconnected during suspend/resume or USB reset (rc == 3), wait briefly
        * and re-arm seamlessly. For sequential services (e.g. polkit-1 with timeout=-1),
@@ -1259,7 +1406,7 @@ pam_sm_authenticate (pam_handle_t *pamh, int flags, int argc, const char **argv)
       unlink (gopt.cancel_file);
       /* never PAM_ERROR_MSG here: SDDM turns it into an immediate loginFailed */
       DualCtx tok = { .greeter = TRUE, .pamh = pamh };
-      if (!gopt.armed_any)
+      if (!gopt.armed_any && !gopt.skipped_for_lid)
         {
           /* no reader or no enrolled finger: behave as if this module were absent */
           greeter_token (&tok, "unavailable");
