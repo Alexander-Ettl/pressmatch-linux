@@ -45,6 +45,7 @@ screenshots/
 !paper-benchmark/figures/*.png
 !docs/assets/*.png
 !docs/assets/*.svg
+!pressmatch-gui/gnome-shell/pressmatch-overlay@local/print.png
 *.log
 *.bak
 *.tmp

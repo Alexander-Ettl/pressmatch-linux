@@ -1,0 +1,8 @@
+{
+  "uuid": "pressmatch-overlay@local",
+  "name": "PressMatch Fingerprint Overlay",
+  "description": "Displays an emerging fingerprint inside a pure-black bottom-edge window on both the GNOME 51 lock screen and desktop whenever fprintd requests a touch. Purely visual; does not touch authentication.",
+  "shell-version": ["51"],
+  "session-modes": ["user", "unlock-dialog"],
+  "version": 4
+}

@@ -60,3 +60,9 @@ path = "paper-benchmark/competitive/adapters/sigfm.py"
 precedence = "override"
 SPDX-FileCopyrightText = ["goodix-fp-linux-dev/sigfm contributors", "2026 Alexander Ettl"]
 SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "pressmatch-gui/gnome-shell/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 mre31"
+SPDX-License-Identifier = "GPL-3.0-or-later"

@@ -60,6 +60,7 @@ struct _FpiDeviceElanPress
 
   /* set once the single-shot settle delay has been granted for the touch */
   gboolean        settled;
+  ElanpressSettle settle;
 
   /* hold capture off until the sensor has read clear for a while, so that
    * one finger left resting cannot stand in for several separate presses.
@@ -80,6 +81,10 @@ struct _FpiDeviceElanPress
    * presses sampled so far and averaged when the decision is reported */
   int             match_sample;
   int             match_retries;
+
+  /* consecutive touches too partial to score since the device was opened */
+  guint           partial_touches;
+
   gdouble        *score_sums;
   guint           num_score_sums;
 
@@ -188,7 +193,7 @@ elanpress_print_get_data_v3 (FpiDeviceElanPress  *self,
     return FALSE;
 
   n_images = g_variant_n_children (images_v);
-  if (n_images == 0)
+  if (n_images == 0 || n_images > ELANPRESS_ENROLL_MAX_STRIPS)
     return FALSE;
 
   pg_ptr = g_variant_get_fixed_array (pg_v, &pg_len, sizeof (guint8));
@@ -297,6 +302,7 @@ elanpress_reset_capture (FpiDeviceElanPress *self)
   g_slist_free_full (g_steal_pointer (&self->frames), g_free);
   self->num_frames = 0;
   self->settled = FALSE;
+  memset (&self->settle, 0, sizeof (self->settle));
   self->idle_frames = 0;
   self->bg_refresh = FALSE;
   self->from_precap = FALSE;
@@ -525,6 +531,13 @@ capture_run_state (FpiSsm *ssm, FpDevice *dev)
   ElanpressTouchStats stats = { 0, 0 };
   gboolean has_touch;
 
+  if (g_cancellable_is_cancelled (fpi_device_get_cancellable (dev)))
+    {
+      fpi_ssm_mark_failed (ssm, g_error_new_literal (G_IO_ERROR, G_IO_ERROR_CANCELLED,
+                                                    "Operation was cancelled"));
+      return;
+    }
+
   switch (fpi_ssm_get_cur_state (ssm))
     {
     case CAPTURE_PRECAP_CHECK_SEND:
@@ -631,15 +644,33 @@ capture_run_state (FpiSsm *ssm, FpDevice *dev)
       break;
 
     default:
+      /* a frame clearly darker than the reference exposes a background that
+       * was captured with a finger on the sensor: replace it right away and
+       * wait for a fresh press rather than trust any difference against it */
+      if (elanpress_frame_mean (self->last_frame, elanpress_frame_size (self)) +
+          ELANPRESS_BG_DARKER_MARGIN <
+          elanpress_frame_mean (self->background, elanpress_frame_size (self)))
+        {
+          fp_dbg ("background held a finger, replacing it");
+          g_free (self->background);
+          self->background = g_steal_pointer (&self->last_frame);
+          elanpress_reset_capture (self);
+          self->wait_for_finger_off = TRUE;
+          self->finger_off_frames = 0;
+          fpi_ssm_jump_to_state_delayed (ssm, CAPTURE_POLL_REQUEST,
+                                         ELANPRESS_IDLE_POLL_INTERVAL_MS);
+          break;
+        }
+
       /* after a frame: classify it and decide what the touch needs next */
       has_touch = elanpress_frame_has_touch (self->last_frame,
                                              self->background,
                                              elanpress_frame_size (self),
                                              &stats);
 
-      fp_dbg ("poll: %s (coverage %.1f%%, mean delta %.0f)",
-              has_touch ? "touch" : "clear",
-              stats.coverage * 100, stats.mean_delta);
+      if (has_touch && !self->wait_for_finger_off)
+        fp_dbg ("poll: touch (coverage %.1f%%, mean delta %.0f)",
+                stats.coverage * 100, stats.mean_delta);
 
       if (self->wait_for_finger_off)
         {
@@ -680,15 +711,35 @@ capture_run_state (FpiSsm *ssm, FpDevice *dev)
               break;
             }
 
-          if (self->num_frames < 1)
-            {
-              self->frames = g_slist_prepend (self->frames,
-                                              g_steal_pointer (&self->last_frame));
-              self->num_frames++;
-            }
-          else
-            g_clear_pointer (&self->last_frame, g_free);
-          self->idle_frames = 0;
+          {
+            gboolean keep = FALSE;
+            gint64 now = g_get_monotonic_time ();
+            gboolean decided = elanpress_settle_update (&self->settle, stats.coverage,
+                                                        now, &keep);
+
+            if (keep)
+              {
+                g_slist_free_full (g_steal_pointer (&self->frames), g_free);
+                self->frames = g_slist_prepend (NULL, g_steal_pointer (&self->last_frame));
+                self->num_frames = 1;
+              }
+            else
+              {
+                g_clear_pointer (&self->last_frame, g_free);
+              }
+            self->idle_frames = 0;
+
+            if (!decided)
+              {
+                fpi_ssm_jump_to_state_delayed (ssm, CAPTURE_POLL_REQUEST,
+                                               ELANPRESS_IDLE_POLL_INTERVAL_MS);
+                break;
+              }
+
+            fp_dbg ("touch settled: coverage %.1f%% after %d extra ms",
+                    self->settle.best_cov * 100,
+                    (int) ((now - self->settle.start_us) / 1000));
+          }
 
           fpi_ssm_mark_completed (ssm);
           break;
@@ -846,6 +897,17 @@ elanpress_enroll_touch_done (FpiSsm *ssm, FpDevice *dev, GError *error)
   self->wait_for_finger_off = TRUE;
   self->finger_off_frames = 0;
 
+  if (self->enroll_attempts >= ELANPRESS_ENROLL_MAX_ATTEMPTS &&
+      self->enroll_images->len >= ELANPRESS_ENROLL_MIN_STRIPS &&
+      (!cov_image || early_fd.coverage < ELANPRESS_ENROLL_MIN_COVERAGE))
+    {
+      /* out of attempts, but what was collected is usable */
+      self->enroll_stage = ELANPRESS_ENROLL_STAGES;
+      fpi_device_enroll_progress (dev, self->enroll_stage, NULL, NULL);
+      elanpress_enroll_finalize (dev);
+      return;
+    }
+
   if (!cov_image)
     {
       self->enroll_consec_fail++;
@@ -962,7 +1024,7 @@ elanpress_enroll_touch_done (FpiSsm *ssm, FpDevice *dev, GError *error)
         ov >= ELANPRESS_CANDIDATE_MIN_OVERLAP &&
         self->enroll_images->len >= 3)
       {
-        gain = elanpress_enroll_map_preview_gain (&self->enroll_map, cov_image, pose,
+        gain = elanpress_enroll_map_preview_gain (&self->enroll_map, cov_image, comp, pose,
                                                   self->frame_width, self->frame_height);
         if (gain < ELANPRESS_ENROLL_MIN_GAIN)
           {
@@ -981,7 +1043,7 @@ elanpress_enroll_touch_done (FpiSsm *ssm, FpDevice *dev, GError *error)
                                              self->enroll_attempts, early_fd.norm_stddev, early_fd.mean_delta,
                                              self->enroll_pg, &self->enroll_map);
             fpi_device_enroll_progress (dev, self->enroll_stage, NULL,
-                                        fpi_device_retry_new (FP_DEVICE_RETRY_CENTER_FINGER));
+                                        fpi_device_retry_new (FP_DEVICE_RETRY_GENERAL));
             elanpress_capture_touch (self, elanpress_enroll_touch_done);
             return;
           }
@@ -1008,15 +1070,15 @@ elanpress_enroll_touch_done (FpiSsm *ssm, FpDevice *dev, GError *error)
                                   ELANPRESS_ENROLL_MIN_STRIPS, &self->enroll_map);
     self->enroll_consec_fail = 0;
 
-    gboolean done = self->enroll_map.complete ||
-                    self->enroll_images->len >= ELANPRESS_ENROLL_MAX_STRIPS ||
+    /* coverage alone no longer ends enrollment early: on recorded presses
+     * every extra image kept lowering false rejects */
+    gboolean done = self->enroll_images->len >= ELANPRESS_ENROLL_MAX_STRIPS ||
                     (self->enroll_attempts >= ELANPRESS_ENROLL_MAX_ATTEMPTS &&
                      self->enroll_images->len >= ELANPRESS_ENROLL_MIN_STRIPS);
 
     int mapped = done
                    ? ELANPRESS_ENROLL_STAGES
-                   : CLAMP ((int) ((self->enroll_map.progress_pct * (ELANPRESS_ENROLL_STAGES - 1)) / 100),
-                            1, ELANPRESS_ENROLL_STAGES - 1);
+                   : CLAMP ((int) self->enroll_images->len, 1, ELANPRESS_ENROLL_STAGES - 1);
     if (mapped > self->enroll_stage)
       self->enroll_stage = mapped;
 
@@ -1146,11 +1208,11 @@ elanpress_match_report (FpDevice *dev)
 
 /* give up after too many presses that yielded nothing to score */
 static void
-elanpress_match_report_retry (FpDevice *dev)
+elanpress_match_report_retry (FpDevice *dev, FpDeviceRetry code)
 {
   FpiDeviceElanPress *self = FPI_DEVICE_ELANPRESS (dev);
   FpiDeviceAction action = fpi_device_get_current_action (dev);
-  GError *retry = fpi_device_retry_new (FP_DEVICE_RETRY_GENERAL);
+  GError *retry = fpi_device_retry_new (code);
 
   elanpress_match_cleanup (self);
   elanpress_send_stop (dev);
@@ -1223,6 +1285,27 @@ elanpress_match_touch_done (FpiSsm *ssm, FpDevice *dev, GError *error)
   self->wait_for_finger_off = TRUE;
   self->finger_off_frames = 0;
 
+  /* Decided on contact area before any comparison (live presses only, so
+   * power-on SSO precap still falls back cleanly to live touch). */
+  if (!was_precap && early_fd.coverage < ELANPRESS_VERIFY_MIN_COVERAGE)
+    {
+      self->partial_touches++;
+      fp_dbg ("partial touch not scored: coverage %.1f%% (%u in a row)",
+              early_fd.coverage, self->partial_touches);
+      if (self->partial_touches > ELANPRESS_VERIFY_MAX_PARTIAL)
+        {
+          elanpress_match_cleanup (self);
+          elanpress_match_report (dev);
+        }
+      else
+        {
+          elanpress_match_report_retry (dev, FP_DEVICE_RETRY_CENTER_FINGER);
+        }
+      return;
+    }
+  if (!was_precap)
+    self->partial_touches = 0;
+
   if (!cov_probe)
     {
       if (was_precap)
@@ -1243,7 +1326,7 @@ elanpress_match_touch_done (FpiSsm *ssm, FpDevice *dev, GError *error)
           return;
         }
 
-      elanpress_match_report_retry (dev);
+      elanpress_match_report_retry (dev, FP_DEVICE_RETRY_GENERAL);
       return;
     }
 
@@ -1458,6 +1541,8 @@ open_run_state (FpiSsm *ssm, FpDevice *dev)
 static void
 open_complete (FpiSsm *ssm, FpDevice *dev, GError *error)
 {
+  if (error)
+    g_usb_device_release_interface (fpi_device_get_usb_device (dev), 0, 0, NULL);
   fpi_device_open_complete (dev, error);
 }
 
@@ -1470,6 +1555,7 @@ elanpress_open (FpDevice *dev)
   /* a finger already on the sensor when the device is opened is the press
    * the user meant for it, so it is imaged rather than waited out */
   self->wait_for_finger_off = FALSE;
+  self->partial_touches = 0;
 
   if (!g_usb_device_claim_interface (fpi_device_get_usb_device (dev),
                                      0, 0, &error))

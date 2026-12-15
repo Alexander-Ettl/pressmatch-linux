@@ -78,7 +78,7 @@
  * it overlaps, so more touches cover more of the finger: measured on
  * recorded presses, 1 genuine press in 40 failed to match against 8 stored
  * touches, 1 in 80 against 12 and 1 in 170 against 16. */
-#define ELANPRESS_ENROLL_STAGES 12
+#define ELANPRESS_ENROLL_STAGES 24
 
 /* Single-shot 200 ms settle (proven 10/10 & 9/10 on hardware; avoids multi-poll
  * pressure creep while keeping total unlock at ~240 ms). */
@@ -131,6 +131,18 @@
 #define ELANPRESS_CANDIDATE_HI_MIN_OVERLAP 2000
 #define ELANPRESS_ENROLL_MIN_COVERAGE 65.0
 
+/* A verification touch below this coverage (percent) is never scored: on
+ * masked recorded presses only about one in eight genuine ones still matched
+ * at 30 %. The user is asked to centre the finger instead. After this many
+ * in a row the attempt is reported as a plain no-match. */
+#define ELANPRESS_VERIFY_MIN_COVERAGE 30.0
+#define ELANPRESS_VERIFY_MAX_PARTIAL 3
+
+/* A finger only adds brightness, so a frame this much darker on average than
+ * the background means the background was taken with a finger present. Empty
+ * frames of this sensor agree to within a few counts. */
+#define ELANPRESS_BG_DARKER_MARGIN 50.0
+
 /* Enrollment saturation guard (catches damp/oily/over-pressed frames near the ~6050 rail) */
 #define ELANPRESS_ENROLL_SAT_HARD_MD 4950.0
 #define ELANPRESS_ENROLL_SAT_SOFT_MD 4600.0
@@ -139,8 +151,8 @@
 
 /* Adaptive stitched enrollment limits */
 #define ELANPRESS_ENROLL_MIN_STRIPS 8
-#define ELANPRESS_ENROLL_MAX_STRIPS 16
-#define ELANPRESS_ENROLL_MAX_ATTEMPTS 28
+#define ELANPRESS_ENROLL_MAX_STRIPS 24
+#define ELANPRESS_ENROLL_MAX_ATTEMPTS 44
 #define ELANPRESS_ENROLL_MAX_CONSEC_FAIL 8
 #define ELANPRESS_ENROLL_STITCH_MIN_PAIRS 8
 #define ELANPRESS_ENROLL_STITCH_ALT_PAIRS 5
