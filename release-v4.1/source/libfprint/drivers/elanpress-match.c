@@ -2362,6 +2362,8 @@ elanpress_enroll_map_compute (GPtrArray                *cov_images,
         }
     }
 
+  out->main_comp = main_comp;
+  out->inv_anchor = inv_anchor;
   out->stitched_strips = main_count;
   out->total_strips = graph->n_strips;
   out->last_in_main = (last_strip_idx < graph->n_strips &&
@@ -2452,17 +2454,27 @@ elanpress_enroll_map_compute (GPtrArray                *cov_images,
 gdouble
 elanpress_enroll_map_preview_gain (const ElanpressEnrollMap *cur,
                                    const guint8             *cov_img,
+                                   guint                     comp_id,
                                    ElanpressPose             global_pose,
                                    int                       frame_w,
                                    int                       frame_h)
 {
-  ElanpressPose inv_p = elanpress_pose_invert (global_pose);
+  ElanpressPose inv_p;
   gfloat ox = frame_w * 0.5f;
   gfloat oy = frame_h * 0.5f;
   gdouble delta = 0.0;
 
   if (!cur || !cov_img || cur->target_cells == 0)
     return 1.0;
+
+  /* the grid only describes the main component, so a touch placed in another
+   * one cannot be called redundant */
+  if (comp_id != cur->main_comp)
+    return 1.0;
+
+  /* global_pose is relative to the component's root, the grid to its
+   * earliest strip */
+  inv_p = elanpress_pose_invert (elanpress_pose_compose (cur->inv_anchor, global_pose));
 
   for (int r = 0; r < ELANPRESS_MAP_ROWS; r++)
     {
@@ -2484,6 +2496,37 @@ elanpress_enroll_map_preview_gain (const ElanpressEnrollMap *cur,
     }
 
   return delta / (gdouble) cur->target_cells;
+}
+
+gboolean
+elanpress_settle_update (ElanpressSettle *st,
+                         gdouble          coverage,
+                         gint64           now_us,
+                         gboolean        *keep)
+{
+  if (!st->started)
+    {
+      st->started = TRUE;
+      st->start_us = st->flat_since_us = now_us;
+      st->flat_cov = st->best_cov = coverage;
+      *keep = TRUE;
+      return coverage >= ELANPRESS_SETTLE_FULL_COVERAGE;
+    }
+
+  *keep = coverage > st->best_cov;
+  if (*keep)
+    st->best_cov = coverage;
+
+  if (fabs (coverage - st->flat_cov) >= ELANPRESS_SETTLE_FLAT_DELTA)
+    {
+      st->flat_cov = coverage;
+      st->flat_since_us = now_us;
+    }
+
+  return coverage >= ELANPRESS_SETTLE_FULL_COVERAGE ||
+         coverage < st->best_cov - ELANPRESS_SETTLE_LIFT_DROP ||
+         now_us - st->flat_since_us >= ELANPRESS_SETTLE_FLAT_US ||
+         now_us - st->start_us >= ELANPRESS_SETTLE_MAX_EXTRA_US;
 }
 
 void

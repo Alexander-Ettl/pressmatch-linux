@@ -232,9 +232,37 @@ typedef struct
   guint    progress_pct;
   gboolean complete;
   gboolean last_in_main;
+  /* frame of reference of the grid: graph component it was drawn from, and
+   * the transform from that component's root to the grid */
+  guint         main_comp;
+  ElanpressPose inv_anchor;
   gfloat   hint_dx;
   gfloat   hint_dy;
 } ElanpressEnrollMap;
+
+/* Chooses which single frame of a touch is used, from contact area alone.
+ * It never sees a match score, and exactly one frame is scored per touch. */
+#define ELANPRESS_SETTLE_FULL_COVERAGE 0.90
+#define ELANPRESS_SETTLE_LIFT_DROP 0.05
+#define ELANPRESS_SETTLE_FLAT_DELTA 0.01
+#define ELANPRESS_SETTLE_FLAT_US 60000
+#define ELANPRESS_SETTLE_MAX_EXTRA_US 200000
+
+typedef struct
+{
+  gboolean started;
+  gint64   start_us;
+  gint64   flat_since_us;
+  gdouble  flat_cov;
+  gdouble  best_cov;
+} ElanpressSettle;
+
+/* returns TRUE once the touch is decided; *keep says whether the frame just
+ * measured is the best one so far */
+gboolean            elanpress_settle_update (ElanpressSettle *st,
+                                             gdouble          coverage,
+                                             gint64           now_us,
+                                             gboolean        *keep);
 
 GBytes             *elanpress_pose_graph_serialize (const ElanpressPoseGraph *graph);
 ElanpressPoseGraph *elanpress_pose_graph_deserialize (const guint8 *data,
@@ -259,7 +287,8 @@ void     elanpress_enroll_map_compute (GPtrArray                *cov_images,
                                        ElanpressEnrollMap       *out);
 gdouble  elanpress_enroll_map_preview_gain (const ElanpressEnrollMap *cur,
                                             const guint8             *cov_img,
-                                            ElanpressPose             global_pose,
+                                            guint comp_id,
+                                                        ElanpressPose             global_pose,
                                             int                       frame_w,
                                             int                       frame_h);
 void     elanpress_pose_graph_free (ElanpressPoseGraph *graph);
